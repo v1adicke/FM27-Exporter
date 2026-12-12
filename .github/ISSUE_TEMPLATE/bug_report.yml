@@ -15,7 +15,7 @@ body:
     attributes:
       label: Plugin version
       description: From LogOutput.log, the line "FM27 Exporter x.y.z loaded".
-      placeholder: "1.0.0"
+      placeholder: "1.1.0"
     validations:
       required: true
   - type: dropdown
