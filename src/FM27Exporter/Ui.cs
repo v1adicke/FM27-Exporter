@@ -251,5 +251,25 @@ namespace FM27Exporter
             var b = e.worldBound;
             return float.IsNaN(b.width) || float.IsNaN(b.height) ? 0f : b.width * b.height;
         }
+
+        public static float? Left(VisualElement e) => Bound(e, width: false);
+
+        public static float? Width(VisualElement e) => Bound(e, width: true);
+
+        private static float? Bound(VisualElement e, bool width)
+        {
+            try
+            {
+                if (e.resolvedStyle.display == DisplayStyle.None)
+                    return null;
+                var b = e.worldBound;
+                var value = width ? b.width : b.x;
+                return float.IsNaN(value) || float.IsInfinity(value) ? null : value;
+            }
+            catch
+            {
+                return null;
+            }
+        }
     }
 }

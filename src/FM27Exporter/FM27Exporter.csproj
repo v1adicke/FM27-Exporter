@@ -24,12 +24,14 @@
     <Reference Include="$(BepCore)/BepInEx.Unity.Common.dll" Private="false" />
     <Reference Include="$(BepCore)/Il2CppInterop.Runtime.dll" Private="false" />
     <Reference Include="$(BepCore)/Il2CppInterop.Common.dll" Private="false" />
+    <Reference Include="$(BepCore)/0Harmony.dll" Private="false" />
     <Reference Include="$(Interop)/Il2Cppmscorlib.dll" Private="false" />
     <Reference Include="$(Interop)/UnityEngine.dll" Private="false" />
     <Reference Include="$(Interop)/UnityEngine.CoreModule.dll" Private="false" />
     <Reference Include="$(Interop)/UnityEngine.UIElementsModule.dll" Private="false" />
     <Reference Include="$(Interop)/SI.Bindable.dll" Private="false" />
     <Reference Include="$(Interop)/SI.UI.dll" Private="false" />
+    <Reference Include="$(Interop)/FM.GamePlugin.dll" Private="false" />
     <Reference Include="$(Interop)/UnityEngine.IMGUIModule.dll" Private="false" />
     <Reference Include="$(Interop)/UnityEngine.TextRenderingModule.dll" Private="false" />
     <Reference Include="$(Interop)/UnityEngine.TextCoreTextEngineModule.dll" Private="false" />

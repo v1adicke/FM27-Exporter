@@ -25,15 +25,20 @@ namespace FM27Exporter
             for (var t = 0; t < tables.Count; t++)
             {
                 var view = tables[t];
-                var cols = view.ReadColumns();
+                var cols = view.ReadColumns(out var order);
                 var rows = view.VisibleRows();
+                var firstCells = rows.Count > 0 && rows[0].Cells.Count == cols.Count ? rows[0].Cells : null;
                 sb.AppendLine();
                 sb.AppendLine($"== Table {t}: '{view.ScreenName()}' #{view.Table.name} area={Ui.Area(view.Table):0} " +
                               $"ItemCount={view.ItemCount?.ToString() ?? "?"} scroll={view.Rows.scrollOffset} " +
                               $"viewport={view.Rows.contentViewport.layout.height:0} content={view.Rows.contentContainer.layout.height:0}");
                 sb.AppendLine($"   path: {Path(view.Table)}");
+                sb.AppendLine($"   headings are stored {order.Describe()}");
+                sb.AppendLine($"   headings container: {Describe(view.Headers)}");
                 for (var i = 0; i < cols.Count; i++)
-                    sb.AppendLine($"   col {i,3}: '{cols[i].Header}'{(cols[i].Hidden ? " (hidden)" : string.Empty)}");
+                    sb.AppendLine($"   col {i,3}: '{cols[i].Header}'{(cols[i].Hidden ? " (hidden)" : string.Empty)}" +
+                                  $"   [pane {cols[i].Pane} x={Number(cols[i].Left)} w={Number(cols[i].Width)}" +
+                                  (firstCells != null ? $"; cell x={Number(Ui.Left(firstCells[i]))} w={Number(Ui.Width(firstCells[i]))}]" : "]"));
                 sb.AppendLine($"   visible rows: {rows.Count}, cells in first row: {(rows.Count > 0 ? rows[0].Cells.Count : 0)}");
                 for (var r = 0; r < Math.Min(3, rows.Count); r++)
                 {
@@ -69,6 +74,12 @@ namespace FM27Exporter
                     sb.AppendLine("   first row tree:");
                     Dump(sb, rows[0].Cells.Count > 0 ? rows[0].Cells[0].parent : view.Rows, 3, new int[1]);
                 }
+                var headerBudget = new int[] { MaxElements - 150 };
+                for (var i = 0; i < Math.Min(2, cols.Count); i++)
+                {
+                    sb.AppendLine($"   heading tree, col {i}:");
+                    Dump(sb, view.Headers[cols[i].Pane], 3, headerBudget);
+                }
             }
             if (tables.Count == 0)
             {
@@ -84,6 +95,18 @@ namespace FM27Exporter
             var file = System.IO.Path.Combine(folder, ExportNames.BaseName("diagnostics", DateTime.Now) + ".txt");
             File.WriteAllText(file, sb.ToString(), new UTF8Encoding(false));
             return file;
+        }
+
+        private static string Number(float? value) =>
+            value.HasValue ? value.Value.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) : "-";
+
+        private static string Describe(VisualElement e)
+        {
+            var classes = string.Join(" .", Ui.Classes(e));
+            var flex = "?";
+            try { flex = e.resolvedStyle.flexDirection.ToString(); }
+            catch { /* shown as ? */ }
+            return $"{Ui.TypeName(e)}{(classes.Length > 0 ? " ." + classes : string.Empty)} flex-direction={flex} children={e.childCount}";
         }
 
         internal static string Path(VisualElement e)

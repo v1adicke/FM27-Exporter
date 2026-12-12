@@ -38,7 +38,19 @@ namespace FM27Exporter.Core
         public float PageFraction { get; set; } = 0.9f;
     }
 
-    public sealed class ScrollCollector
+    public interface IRowSource
+    {
+        void Tick();
+        bool Finished { get; }
+        int Count { get; }
+        RowCollector Rows { get; }
+        IReadOnlyCollection<int> SelectedIndices { get; }
+        IReadOnlyCollection<int>? Targets { get; }
+        string EndReason { get; }
+        int Unsettled { get; }
+    }
+
+    public sealed class ScrollCollector : IRowSource
     {
         private readonly IScrollList _list;
         private readonly int _columns;
@@ -96,6 +108,7 @@ namespace FM27Exporter.Core
         public int Jumps { get; private set; }
 
         public int UnsettledPages { get; private set; }
+        public int Unsettled => UnsettledPages;
 
         public string EndReason { get; private set; } = string.Empty;
 

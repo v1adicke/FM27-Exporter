@@ -14,8 +14,8 @@ namespace FM27Exporter
 
         private readonly ConfigEntry<string> _addAttributesKey;
         private readonly ConfigEntry<string> _exportKey, _diagnosticsKey, _formats, _folder, _csvDelimiter;
-        private readonly ConfigEntry<bool> _timestamp, _dropEmptyColumns, _overlay, _unlockFrameRate;
-        private readonly ConfigEntry<int> _maxRows, _stableFrames, _maxSettleFrames, _selectedMin;
+        private readonly ConfigEntry<bool> _timestamp, _dropEmptyColumns, _overlay, _unlockFrameRate, _fastExport, _profile;
+        private readonly ConfigEntry<int> _maxRows, _stableFrames, _maxSettleFrames, _selectedMin, _rowsPerStep;
         private readonly ConfigEntry<float> _maxSettleSeconds;
         private Hotkey _export, _diagnostics, _addAttributes;
 
@@ -43,6 +43,13 @@ namespace FM27Exporter
             _maxRows = config.Bind("Export", "MaxRows", 25000, "Stop after this many rows.");
             _selectedMin = config.Bind("Export", "SelectedRowsMinimum", 2,
                 "Export only the selected rows when at least this many are selected. 0 = always export all rows.");
+            _profile = config.Bind("Export", "Profile", false,
+                "Write a timing breakdown of the game's work during each export to the log (for bug reports about speed). Needs a restart.");
+            _fastExport = config.Bind("Export", "FastExport", true,
+                "Read every row the list has ready, by its position in the list. false = the 1.0 method (one screen at a time).");
+            _rowsPerStep = config.Bind("Export", "RowsPerStep", 0,
+                "With FastExport: let the list prepare up to this many rows per scroll step. It starts small and grows only " +
+                "while frames stay fast. 0 = keep the game's own setting.");
             _stableFrames = config.Bind("Export", "StableFrames", 3,
                 "After each scroll step, wait until the visible rows stay unchanged for this many frames.");
             _maxSettleFrames = config.Bind("Export", "MaxSettleFrames", 90,
@@ -68,6 +75,9 @@ namespace FM27Exporter
         public bool UnlockFrameRate => _unlockFrameRate.Value;
         public int MaxRows => Math.Max(1, _maxRows.Value);
         public int SelectedRowsMinimum => Math.Max(0, _selectedMin.Value);
+        public bool FastExport => _fastExport.Value;
+        public bool Profile => _profile.Value;
+        public int RowsPerStep => Math.Max(0, Math.Min(2000, _rowsPerStep.Value));
         public int StableFrames => Math.Max(1, _stableFrames.Value);
         public int MaxSettleFrames => Math.Max(StableFrames + 1, _maxSettleFrames.Value);
 

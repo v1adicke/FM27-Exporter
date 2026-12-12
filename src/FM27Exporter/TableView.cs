@@ -176,25 +176,87 @@ namespace FM27Exporter
 
         public sealed class Column
         {
-            public Column(int index, string header, bool hidden)
+            public Column(int index, int pane, string header, bool hidden, float? left, float? width)
             {
                 Index = index;
+                Pane = pane;
                 Header = header;
                 Hidden = hidden;
+                Left = left;
+                Width = width;
             }
 
             public int Index { get; }
+            public int Pane { get; }
             public string Header { get; }
             public bool Hidden { get; }
+            public float? Left { get; }
+            public float? Width { get; }
         }
 
-        public List<Column> ReadColumns()
+        public sealed class HeaderOrder
         {
-            var columns = new List<Column>();
-            for (var i = 0; i < Headers.childCount; i++)
+            public HeaderOrder(PaneDirection panes, PaneDirection cells, bool marked)
             {
-                var pane = Headers[i];
-                columns.Add(new Column(i, CellText.Join(Ui.Texts(pane)), Ui.IsHidden(pane)));
+                Panes = panes;
+                Cells = cells;
+                Marked = marked;
+                ByPosition = ColumnOrder.Reversed(panes, cells);
+            }
+
+            public PaneDirection Panes { get; }
+            public PaneDirection Cells { get; }
+            public bool Marked { get; }
+            public bool? ByPosition { get; }
+            public bool Reversed => ByPosition ?? Marked;
+
+            public string Describe() =>
+                (Reversed ? "in reverse" : "in column order") +
+                (ByPosition.HasValue ? " by their positions" : Marked ? $" by the game's '{ReversedClass}' class" : " by default") +
+                $" (headings {Name(Panes)}, cells {Name(Cells)}, class {(Marked ? "set" : "not set")})";
+
+            private static string Name(PaneDirection direction) => direction switch
+            {
+                PaneDirection.LeftToRight => "left to right",
+                PaneDirection.RightToLeft => "right to left",
+                PaneDirection.Mixed => "in no single direction",
+                _ => "without positions",
+            };
+        }
+
+        public const string ReversedClass = "row-direction-inverted";
+
+        public List<Column> ReadColumns() => ReadColumns(out _);
+
+        public List<Column> ReadColumns(out HeaderOrder order)
+        {
+            var count = Headers.childCount;
+            var panes = new VisualElement[count];
+            var lefts = new float?[count];
+            for (var i = 0; i < count; i++)
+            {
+                panes[i] = Headers[i];
+                lefts[i] = Ui.Left(panes[i]);
+            }
+            var cellLefts = new List<float?>();
+            try
+            {
+                var rows = VisibleRows();
+                if (rows.Count > 0)
+                    foreach (var cell in rows[0].Cells)
+                        cellLefts.Add(Ui.Left(cell));
+            }
+            catch (Exception ex)
+            {
+                Plugin.Logger.LogDebug($"ReadColumns: no row to compare with: {ex.Message}");
+            }
+            order = new HeaderOrder(ColumnOrder.Direction(lefts), ColumnOrder.Direction(cellLefts), Headers.ClassListContains(ReversedClass));
+            var paneOf = ColumnOrder.Order(count, order.Reversed);
+            var columns = new List<Column>(count);
+            for (var c = 0; c < count; c++)
+            {
+                var pane = panes[paneOf[c]];
+                columns.Add(new Column(c, paneOf[c], CellText.Join(Ui.Texts(pane)), Ui.IsHidden(pane), lefts[paneOf[c]], Ui.Width(pane)));
             }
             return columns;
         }
@@ -256,15 +318,15 @@ namespace FM27Exporter
                     texts.Add(text!);
                     return false; // a label's children are its own parts (e.g. inline images)
                 }
-                if (e.ClassListContains(StarRating.StarClass) || e.ClassListContains(StarRating.StarClassNoMargin))
+                var classes = Ui.Classes(e);
+                if (classes.Contains(StarRating.StarClass) || classes.Contains(StarRating.StarClassNoMargin))
                 {
                     stars++;
-                    var classes = Ui.Classes(e);
                     low += StarRating.StarValue(classes, false) ?? 0.0;
                     high += StarRating.StarValue(classes, true) ?? 0.0;
                     return false;
                 }
-                if (e.ClassListContains(Gauge.StepperClass))
+                if (classes.Contains(Gauge.StepperClass))
                 {
                     var steps = new List<IReadOnlyCollection<string>>();
                     for (var i = 0; i < e.childCount; i++)
@@ -274,7 +336,7 @@ namespace FM27Exporter
                         icons.Add(gauge);
                     return false;
                 }
-                var icon = IconLevel.Value(Ui.Classes(e));
+                var icon = IconLevel.Value(classes);
                 if (icon != null)
                     icons.Add(icon);
                 return true;

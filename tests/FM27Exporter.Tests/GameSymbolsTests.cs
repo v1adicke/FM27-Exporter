@@ -126,27 +126,70 @@ namespace FM27Exporter.Tests
         [InlineData("virtualised-list__item--selected")] // VirtualisedList.UpdateSelectionStyling
         public void Element_and_class_names_are_string_literals_of_the_game(string literal)
         {
-            var game = GameDir();
-            if (!Available(game != null, "FM27 install"))
+            var metadata = Metadata();
+            if (metadata == null)
                 return;
-            var metadata = File.ReadAllBytes(Path.Combine(game!, "fm_Data", "il2cpp_data", "Metadata", "global-metadata.dat"));
-            Assert.True(IndexOf(metadata, Encoding.UTF8.GetBytes(literal)) >= 0, literal);
+            Assert.True(Has(metadata, literal), literal);
+        }
+
+        // TableView.ReversedClass. StreamedTable..ctor puts this class on the headings from game 27.2.0, the
+        // version that gave the table the field m_columnHeadersOffset. Game 27.0.1 has neither, so an older
+        // install is not asked for the class.
+        [Fact]
+        public void The_class_of_reversed_headings_is_a_string_literal_of_game_27_2_and_later()
+        {
+            var metadata = Metadata();
+            if (metadata == null || !Has(metadata, "m_columnHeadersOffset"))
+                return;
+            Assert.True(Has(metadata, "row-direction-inverted"), "row-direction-inverted");
+        }
+
+        [Fact]
+        public void Methods_the_profiler_times_exist_in_the_game()
+        {
+            var plugin = Path.Combine(Dummy, "FM.GamePlugin.dll");
+            var bindable = Path.Combine(Dummy, "SI.Bindable.dll");
+            var ui = Path.Combine(Dummy, "UnityEngine.UIElementsModule.dll");
+            if (!Available(File.Exists(plugin), plugin) || !Available(File.Exists(bindable), bindable) || !Available(File.Exists(ui), ui))
+                return;
+            var game = ReadTypes(plugin);
+            // One method up to game 27.1, two from 27.2.0: Profiler.Targets, group "game interop".
+            var interop = game["FM.GamePlugin.GameInteropSubsystem"].Methods;
+            Assert.True(interop.Contains("Tick") || (interop.Contains("ProcessReplies") && interop.Contains("SendRequests")),
+                "GameInteropSubsystem: Tick, or ProcessReplies and SendRequests");
+            Assert.Contains("Tick", game["FM.GamePlugin.GamePlugin"].Methods);
+            Assert.Contains("PerformChannelActions", game["FM.GamePlugin.GamePlugin"].Methods);
+            Assert.Contains("OnBindItem", ReadTypes(bindable)["SI.Bindable.StreamedTable"].Methods);
+            var unity = ReadTypes(ui);
+            foreach (var m in new[] { "UpdatePanels", "RepaintPanels" })
+                Assert.Contains(m, unity["UnityEngine.UIElements.UIElementsRuntimeUtility"].Methods);
+            foreach (var m in new[] { "TickSchedulingUpdaters", "UpdateBindings", "UpdateDataBinding", "ApplyStyles", "ValidateLayout", "UpdateAnimations", "UpdateForRepaint" })
+                Assert.Contains(m, unity["UnityEngine.UIElements.Panel"].Methods);
         }
 
         [Fact]
         public void Negative_control_unknown_names_are_not_found()
         {
-            var game = GameDir();
-            if (Available(game != null, "FM27 install"))
+            var metadata = Metadata();
+            if (metadata != null)
             {
-                var metadata = File.ReadAllBytes(Path.Combine(game!, "fm_Data", "il2cpp_data", "Metadata", "global-metadata.dat"));
                 Assert.True(metadata.Length > 1_000_000);
-                Assert.Equal(-1, IndexOf(metadata, Encoding.UTF8.GetBytes("streamed-table__rowz-not-real-9f3")));
+                Assert.False(Has(metadata, "streamed-table__rowz-not-real-9f3"));
             }
             var dll = Path.Combine(Dummy, "SI.Bindable.dll");
             if (Available(File.Exists(dll), dll))
                 Assert.DoesNotContain("get_ItemCountX", ReadTypes(dll)["SI.Bindable.StreamedListView"].Methods);
         }
+
+        private static byte[]? Metadata()
+        {
+            var game = GameDir();
+            return Available(game != null, "FM27 install")
+                ? File.ReadAllBytes(Path.Combine(game!, "fm_Data", "il2cpp_data", "Metadata", "global-metadata.dat"))
+                : null;
+        }
+
+        private static bool Has(byte[] metadata, string text) => IndexOf(metadata, Encoding.UTF8.GetBytes(text)) >= 0;
 
         private static int IndexOf(byte[] haystack, byte[] needle)
         {

@@ -14,10 +14,17 @@ namespace FM27Exporter
         private readonly Settings _settings;
         private readonly TableView _view;
         private readonly List<TableView.Column> _columns;
-        private readonly ScrollCollector _collector;
+        private IRowSource _collector;
+        private FastList? _fast;
+        private readonly ScrollCollectorOptions _options;
+        private readonly List<int>? _targets;
         private readonly Vector2 _originalOffset;
         private readonly FrameRate? _frameRate;
         private readonly Stopwatch _clock = Stopwatch.StartNew();
+        private readonly Stopwatch _busy = new Stopwatch();
+        private int _ticks;
+        private double _lastTick = -1;
+        private readonly List<double> _frameMs = new List<double>();
         private readonly int? _expected;
         private readonly bool _paginated;
 
@@ -32,7 +39,7 @@ namespace FM27Exporter
             _columns = columns;
             _originalOffset = view.Rows.scrollOffset;
             _expected = view.ItemCount;
-            var options = new ScrollCollectorOptions
+            _options = new ScrollCollectorOptions
             {
                 StableFrames = settings.StableFrames,
                 MaxSettleFrames = settings.MaxSettleFrames,
@@ -48,14 +55,28 @@ namespace FM27Exporter
                 Plugin.Logger.LogInfo($"Selected in the game: {selection?.Count.ToString() ?? "unknown"} row(s)" +
                                       (targets != null ? $" → exporting only those (indices {string.Join(",", targets.Take(20))}{(targets.Count > 20 ? ",…" : "")})." : "."));
             }
-            _collector = new ScrollCollector(new GameList(view), columns.Count, CellMapping, _expected, options,
-                m => Plugin.Logger.LogInfo(m), targets: targets);
+            _targets = targets;
             _frameRate = settings.UnlockFrameRate ? FrameRate.Unlock() : null;
             _paginated = view.IsPaginated;
             if (_paginated)
                 Plugin.Logger.LogWarning("This list is paginated: only the page on screen is exported.");
+            if (!_paginated && _expected.HasValue && settings.FastExport)
+            {
+                string note;
+                try { _fast = FastList.TryCreate(view, settings.RowsPerStep, out note); }
+                catch (Exception ex) { _fast = null; note = ex.Message; } // a game update changed the list: MissingMethodException
+                Plugin.Logger.LogInfo(_fast != null ? $"Fast export: {note}." : $"Fast export not available ({note}); scrolling page by page.");
+            }
+            _collector = _fast != null
+                ? new IndexedCollector(_fast, columns.Count, CellMapping, _expected!.Value, _options, m => Plugin.Logger.LogInfo(m), targets: targets)
+                : Legacy();
             Status = "Exporting… (press the export key again to cancel)";
+            Profiler.Begin();
         }
+
+        private ScrollCollector Legacy() =>
+            new ScrollCollector(new GameList(_view), _columns.Count, CellMapping, _expected, _options,
+                m => Plugin.Logger.LogInfo(m), targets: _targets);
 
         public static ExportJob? Start(Settings settings, out string message)
         {
@@ -70,7 +91,7 @@ namespace FM27Exporter
             var picked = TableView.UnderPointer(tables);
             var view = picked ?? tables[0];
             Plugin.Logger.LogInfo(picked != null ? "Table chosen: the one under the mouse cursor." : "Table chosen: the biggest on screen (none under the cursor).");
-            var columns = view.ReadColumns();
+            var columns = view.ReadColumns(out var order);
             if (columns.Count == 0)
             {
                 message = "The table has no columns yet — wait until it has loaded.";
@@ -79,8 +100,12 @@ namespace FM27Exporter
             Plugin.Logger.LogInfo($"Exporting '{view.ScreenName()}' ({tables.Count} table(s) on screen): " +
                                   $"{columns.Count} columns, {view.ItemCount?.ToString() ?? "?"} rows.");
             Plugin.Logger.LogInfo($"Table path: {Diagnostics.Path(view.Table)}");
+            if (order.ByPosition.HasValue && order.ByPosition.Value != order.Marked)
+                Plugin.Logger.LogWarning($"The positions of the headings and the game's '{TableView.ReversedClass}' class disagree about their order; using the positions.");
+            var job = new ExportJob(settings, view, columns);
+            job.LogColumns(order);
             message = string.Empty;
-            return new ExportJob(settings, view, columns);
+            return job;
         }
 
         public void Cancel()
@@ -110,13 +135,42 @@ namespace FM27Exporter
                     Abort($"Export stopped: the list changed while exporting ({_expected} → {now} rows). Try again.");
                     return;
                 }
-                _collector.Tick();
+                _ticks++;
+                var tickMs = _clock.Elapsed.TotalMilliseconds;
+                if (_lastTick >= 0)
+                    _frameMs.Add(tickMs - _lastTick);
+                var sinceLastTick = _lastTick >= 0 ? tickMs - _lastTick : -1;
+                _lastTick = tickMs;
+                var fast = _fast != null;
+                try
+                {
+                    if (_fast != null && sinceLastTick >= 0)
+                    {
+                        var message = _fast.Frame(sinceLastTick);
+                        if (message != null)
+                            Plugin.Logger.LogWarning(message);
+                    }
+                    _busy.Start();
+                    try { _collector.Tick(); }
+                    finally { _busy.Stop(); }
+                }
+                catch (Exception ex) when (fast)
+                {
+                    // e.g. MissingMethodException after a game update changed the list: the 1.0 method needs none of it
+                    UseLegacy($"Fast export failed ({ex.GetType().Name}: {ex.Message})");
+                    return;
+                }
+                if (_collector.Finished && _fast != null && _collector.Count == 0 && _collector.EndReason == "stuck")
+                {
+                    UseLegacy("Fast export read nothing");
+                    return;
+                }
                 if (_collector.Targets is { } wanted)
                     Status = $"Exporting the {wanted.Count} selected rows… {wanted.Count(_collector.Rows.Has)}/{wanted.Count} " +
                              "(press the export key again to cancel)";
                 else
                 {
-                    var total = _collector.Expected.HasValue ? $"/{_collector.Expected}" : string.Empty;
+                    var total = _expected.HasValue ? $"/{_expected}" : string.Empty;
                     Status = $"Exporting… {_collector.Count}{total} rows (press the export key again to cancel)";
                 }
                 if (_collector.Finished)
@@ -131,6 +185,20 @@ namespace FM27Exporter
             }
         }
 
+        private void UseLegacy(string why)
+        {
+            Plugin.Logger.LogWarning($"{why}; scrolling page by page instead.");
+            RestoreFast();
+            _fast = null;
+            _collector = Legacy();
+        }
+
+        private void RestoreFast()
+        {
+            try { _fast?.Restore(); }
+            catch (Exception ex) { Plugin.Logger.LogWarning($"Could not restore the list settings: {ex.Message}"); }
+        }
+
         private void Abort(string message)
         {
             Restore();
@@ -141,26 +209,65 @@ namespace FM27Exporter
 
         private int[] CellMapping(int cellsPerRow)
         {
-            var map = new int[_columns.Count];
-            var visible = 0;
-            foreach (var c in _columns)
-                if (!c.Hidden)
-                    visible++;
-            var byVisible = cellsPerRow != _columns.Count && cellsPerRow == visible;
-            var v = 0;
-            for (var c = 0; c < _columns.Count; c++)
-                map[c] = byVisible ? (_columns[c].Hidden ? -1 : v++) : _columns[c].Index;
+            var map = MapCells(cellsPerRow, out var visible, out var byVisible);
             if (cellsPerRow != _columns.Count)
                 Plugin.Logger.LogWarning($"Rows have {cellsPerRow} cells for {_columns.Count} header panes ({visible} visible); " +
                                          (byVisible ? "mapping by visible position." : "mapping by position, extra cells ignored."));
             return map;
         }
 
+        private int[] MapCells(int cellsPerRow, out int visible, out bool byVisible)
+        {
+            var map = new int[_columns.Count];
+            visible = 0;
+            foreach (var c in _columns)
+                if (!c.Hidden)
+                    visible++;
+            byVisible = cellsPerRow != _columns.Count && cellsPerRow == visible;
+            var v = 0;
+            for (var c = 0; c < _columns.Count; c++)
+                map[c] = byVisible ? (_columns[c].Hidden ? -1 : v++) : _columns[c].Index;
+            return map;
+        }
+
+        // For bug reports: how the headings are stored, and how far each one is from the cell it is exported with.
+        private void LogColumns(TableView.HeaderOrder order)
+        {
+            try
+            {
+                var against = "no row on screen to check them against";
+                var rows = _view.VisibleRows();
+                if (rows.Count > 0)
+                {
+                    var cells = rows[0].Cells;
+                    var map = MapCells(cells.Count, out _, out _);
+                    var headerLeft = new List<float?>(_columns.Count);
+                    var cellLeft = new List<float?>(_columns.Count);
+                    for (var c = 0; c < _columns.Count; c++)
+                    {
+                        if (_columns[c].Hidden || map[c] < 0 || map[c] >= cells.Count)
+                            continue;
+                        headerLeft.Add(_columns[c].Left);
+                        cellLeft.Add(Ui.Left(cells[map[c]]));
+                    }
+                    var a = ColumnOrder.Alignment(headerLeft, cellLeft);
+                    against = a.Compared == 0
+                        ? "no positions to check them against"
+                        : $"{a.Compared} checked against the first row: heading minus cell position {a.MinOffset:0.#} to {a.MaxOffset:0.#} px";
+                }
+                Plugin.Logger.LogInfo($"Headings are stored {order.Describe()}; {against}.");
+            }
+            catch (Exception ex)
+            {
+                Plugin.Logger.LogDebug($"LogColumns: {ex.Message}");
+            }
+        }
+
         private void Finish()
         {
             Restore();
             Finished = true;
-            var expected = _paginated ? null : _collector.Expected; // ItemCount may count every page
+            var expected = _paginated ? null : _expected; // ItemCount may count every page
             var targets = _collector.Targets;
             var missing = targets != null
                 ? targets.Where(t => !_collector.Rows.Has(t)).ToList()
@@ -195,8 +302,10 @@ namespace FM27Exporter
             var notes = missing.Count > 0 ? $" WARNING: {missing.Count} row(s) could not be read." : string.Empty;
             if (_paginated)
                 notes += " The list is paginated: only the page on screen was exported.";
-            if (_collector.UnsettledPages > 0)
-                notes += $" {_collector.UnsettledPages} scroll step(s) were read before the rows had settled — check the values.";
+            if (_collector.Unsettled > 0)
+                notes += _fast != null
+                    ? $" {_collector.Unsettled} row(s) were read before they had settled — check the values."
+                    : $" {_collector.Unsettled} scroll step(s) were read before the rows had settled — check the values.";
             if (_collector.EndReason == "max rows")
                 notes += $" Stopped at Export.MaxRows = {_settings.MaxRows}.";
             var hidden = _columns.Count - keep.Count;
@@ -220,9 +329,26 @@ namespace FM27Exporter
                     ? $"{table.Rows.Count} of {expected} rows" : $"{table.Rows.Count} rows";
             Status = $"Exported {count} × {table.ColumnCount} columns in {secs:0.0}s → {files}{notes}";
             Plugin.Logger.LogInfo(Status);
+            if (_fast != null)
+                Plugin.Logger.LogInfo($"Fast export: {_fast.Summary}; scrolling (the game binding rows) took {_fast.ScrollSeconds:0.0}s of the row reading time.");
+            Plugin.Logger.LogInfo($"Timing: {_ticks} frames in {secs:0.0}s ({_ticks / Math.Max(0.001, secs):0} fps), " +
+                                  $"reading rows {_busy.Elapsed.TotalSeconds:0.0}s ({_busy.Elapsed.TotalMilliseconds / Math.Max(1, _ticks):0.0} ms/frame). " +
+                                  FrameStats());
             if (missing.Count > 0)
                 Plugin.Logger.LogWarning($"Missing row indices (first 20): {string.Join(",", missing.GetRange(0, Math.Min(20, missing.Count)))}");
             Succeeded = true;
+        }
+
+        private string FrameStats()
+        {
+            if (_frameMs.Count == 0)
+                return string.Empty;
+            var sorted = new List<double>(_frameMs);
+            sorted.Sort();
+            double At(double q) => sorted[Math.Min(sorted.Count - 1, (int)(q * sorted.Count))];
+            var slow = sorted.Count(ms => ms >= 500);
+            return $"Frame ms: median {At(0.5):0}, p90 {At(0.9):0}, max {sorted[sorted.Count - 1]:0}, {slow} frame(s) ≥ 500 ms " +
+                   $"taking {sorted.Where(ms => ms >= 500).Sum() / 1000:0.0}s.";
         }
 
         private string Write(ExportTable table, string screen)
@@ -245,6 +371,9 @@ namespace FM27Exporter
 
         private void Restore()
         {
+            if (Profiler.Active)
+                Plugin.Logger.LogInfo(Profiler.End(_clock.Elapsed.TotalSeconds));
+            RestoreFast();
             try { _view.Rows.scrollOffset = _originalOffset; }
             catch (Exception ex) { Plugin.Logger.LogWarning($"Could not restore scroll position: {ex.Message}"); }
             _frameRate?.Restore();
